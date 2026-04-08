@@ -161,6 +161,12 @@ class JS8CallMonitorGUI(QMainWindow):
         self.setWindowTitle("JS8Call Monitor v1.0")
         self.setMinimumSize(600, 400)
         
+        # Set application icon
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        icon_path = os.path.join(script_dir, "JS8Call-Monitor-icon.png")
+        if os.path.exists(icon_path):
+            self.setWindowIcon(QIcon(icon_path))
+        
         # Central widget
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
@@ -273,6 +279,19 @@ class JS8CallMonitorGUI(QMainWindow):
             host = config['GRIDTRACKER'].get('host', '127.0.0.1')
             port = config['GRIDTRACKER'].get('port', '2237')
             indicator = StatusIndicator("GridTracker", "UDP", host, port)
+            self.clients_layout.addWidget(indicator)
+            self.status_indicators.append(indicator)
+        
+        # OpenHamClock client
+        try:
+            ohc_enabled = bool(strtobool(config['OPENHAMCLOCK'].get('enabled', 'false')))
+        except:
+            ohc_enabled = False
+            
+        if ohc_enabled:
+            host = config['OPENHAMCLOCK'].get('host', '127.0.0.1')
+            port = config['OPENHAMCLOCK'].get('port', '2238')
+            indicator = StatusIndicator("OpenHamClock", "UDP", host, port)
             self.clients_layout.addWidget(indicator)
             self.status_indicators.append(indicator)
         
