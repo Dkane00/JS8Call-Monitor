@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+js8call-monitor-v1.0/js8call_monitor.pid
+js8call-monitor-v1.0/js8call_monitor.status.json
+js8call-monitor-v1.0/js8call_monitor.status.json.tmp
+js8call-monitor-v1.0/monitor-console.log

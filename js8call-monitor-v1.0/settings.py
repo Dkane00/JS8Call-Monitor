@@ -57,17 +57,7 @@ class SettingsDialog(QDialog):
         button_layout.addWidget(cancel_btn)
         
         save_btn = QPushButton("Save && Apply")
-        save_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #0066cc;
-                color: white;
-                padding: 8px 16px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #0077dd;
-            }
-        """)
+        save_btn.setObjectName("primaryButton")  # styled by the main window theme
         save_btn.clicked.connect(self.save_config)
         button_layout.addWidget(save_btn)
         
@@ -716,8 +706,7 @@ class SettingsDialog(QDialog):
                 self.config.write(configfile)
             
             QMessageBox.information(self, "Settings Saved",
-                                   "Configuration saved successfully!\n\n"
-                                   "Please restart the application for changes to take effect.")
+                                   "Configuration saved successfully!")
             self.accept()
             
         except Exception as e:

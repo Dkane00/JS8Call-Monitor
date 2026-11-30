@@ -1,429 +1,669 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-JS8Call Monitor GUI - PyQt5 Interface
-Displays connection status for all protocols with visual indicators
+JS8Call Monitor GUI - PyQt5 control panel
+
+The monitor (js8call_monitor.py) runs as its own background process.
+This window only starts it, stops it and shows what it is doing, so the
+window can be closed (or reopened) at any time without affecting the monitor.
+
+How the two talk to each other (all files live in this folder):
+  js8call_monitor.pid          PID of the running monitor (written by the monitor)
+  js8call_monitor.status.json  live status, rewritten every ~2 s by the monitor
+  monitor-console.log          everything the monitor prints (shown in Activity)
 """
 
 import sys
 import os
-import configparser
-from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
-                             QHBoxLayout, QLabel, QGroupBox, QGridLayout, 
-                             QPushButton, QDialog)
-from PyQt5.QtCore import QTimer, Qt, pyqtSignal, QThread
-from PyQt5.QtGui import QIcon, QPalette, QColor
-import socket
-import threading
+import json
+import time
 import signal
-from distutils.util import strtobool
+import subprocess
+import configparser
 
-# Import the monitor module
-import js8call_monitor
-# Import the settings dialog
+from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
+                             QHBoxLayout, QLabel, QPushButton, QDialog,
+                             QFrame, QPlainTextEdit, QMessageBox, QSizePolicy,
+                             QStyleFactory)
+from PyQt5.QtCore import QTimer, Qt, QUrl
+from PyQt5.QtGui import QIcon, QFont, QDesktopServices, QTextCursor
+
 from settings import SettingsDialog
 
-class ConnectionStatus:
-    """Track connection status for each protocol"""
-    def __init__(self, name, protocol, host, port):
-        self.name = name
-        self.protocol = protocol
-        self.host = host
-        self.port = port
-        self.connected = False
-        
-    def check_connection(self):
-        """Check if connection is active"""
-        if self.protocol == "UDP":
-            # UDP is connectionless, so we check if socket is bound
-            try:
-                # For UDP server, always show as connected if configured
-                self.connected = True
-            except:
-                self.connected = False
-        elif self.protocol == "TCP":
-            # TCP connections are managed by tcp_client
-            self.connected = True  # Will be updated by the client
-        return self.connected
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+MONITOR_SCRIPT = os.path.join(APP_DIR, "js8call_monitor.py")
+PID_FILE = os.path.join(APP_DIR, "js8call_monitor.pid")
+STATUS_FILE = os.path.join(APP_DIR, "js8call_monitor.status.json")
+CONSOLE_LOG = os.path.join(APP_DIR, "monitor-console.log")
+ICON_FILE = os.path.join(APP_DIR, "JS8Call-Monitor-icon.png")
 
-class StatusIndicator(QWidget):
-    """Custom widget for connection status display"""
-    def __init__(self, name, protocol, host, port):
-        super().__init__()
-        self.status = ConnectionStatus(name, protocol, host, port)
-        self.init_ui()
-        
-    def init_ui(self):
-        layout = QHBoxLayout()
-        layout.setContentsMargins(5, 5, 5, 5)
-        
-        # Status LED
-        self.led = QLabel()
-        self.led.setFixedSize(20, 20)
-        self.update_led(False)
-        
-        # Name label
-        name_label = QLabel(f"<b>{self.status.name}</b>")
-        name_label.setMinimumWidth(120)
-        
-        # Protocol label
-        protocol_label = QLabel(self.status.protocol)
-        protocol_label.setMinimumWidth(60)
-        
-        # Host:Port label
-        address_label = QLabel(f"{self.status.host}:{self.status.port}")
-        address_label.setMinimumWidth(150)
-        
-        layout.addWidget(self.led)
-        layout.addWidget(name_label)
-        layout.addWidget(protocol_label)
-        layout.addWidget(address_label)
-        layout.addStretch()
-        
-        self.setLayout(layout)
-        
-    def update_led(self, connected):
-        """Update LED color based on connection status"""
-        if connected:
-            self.led.setStyleSheet("""
-                QLabel {
-                    background-color: #00FF00;
-                    border-radius: 10px;
-                    border: 2px solid #008800;
-                }
-            """)
-        else:
-            self.led.setStyleSheet("""
-                QLabel {
-                    background-color: #FF0000;
-                    border-radius: 10px;
-                    border: 2px solid #880000;
-                }
-            """)
-        self.status.connected = connected
-        
-    def check_status(self):
-        """Check and update connection status"""
-        connected = self.status.check_connection()
-        self.update_led(connected)
-        return connected
+# Colours (matches the dark/flat-red JS8Call theme)
+BG = "#1a1a1a"
+PANEL = "#242424"
+BORDER = "#333333"
+TEXT = "#dcdcdc"
+MUTED = "#8a8a8a"
+ACCENT = "#c62828"
+GREEN = "#2ecc71"
+AMBER = "#f39c12"
+RED = "#e74c3c"
+GREY = "#555555"
 
-class MonitorThread(QThread):
-    """Thread to run the JS8Call monitor"""
-    error_signal = pyqtSignal(str)
-    
-    def __init__(self, monitor_instance):
+STYLE = f"""
+QMainWindow, QDialog, QWidget {{
+    background-color: {BG};
+    color: {TEXT};
+    font-size: 10pt;
+}}
+QFrame#card {{
+    background-color: {PANEL};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+}}
+QFrame#card QLabel, QWidget#row {{ background: transparent; }}
+QLabel#cardTitle {{
+    color: {MUTED};
+    font-size: 9pt;
+    font-weight: bold;
+    letter-spacing: 1px;
+}}
+QLabel#muted {{ color: {MUTED}; }}
+QLabel#bigTitle {{ font-size: 16pt; font-weight: bold; }}
+QPushButton {{
+    background-color: #2d2d2d;
+    color: {TEXT};
+    border: 1px solid #3d3d3d;
+    border-radius: 4px;
+    padding: 7px 16px;
+}}
+QPushButton:hover {{ background-color: #3d3d3d; border-color: {ACCENT}; }}
+QPushButton:pressed {{ background-color: {ACCENT}; color: white; }}
+QPushButton:disabled {{ color: #666666; border-color: #2d2d2d; }}
+QPushButton#primaryButton {{
+    background-color: {ACCENT}; color: white; border-color: #b71c1c; font-weight: bold;
+}}
+QPushButton#primaryButton:hover {{ background-color: #d32f2f; }}
+QPushButton#startButton {{
+    background-color: #1e7e46; color: white; border-color: #176338;
+    font-weight: bold; font-size: 11pt; padding: 10px 22px;
+}}
+QPushButton#startButton:hover {{ background-color: #239653; }}
+QPushButton#stopButton {{
+    background-color: {ACCENT}; color: white; border-color: #b71c1c;
+    font-weight: bold; font-size: 11pt; padding: 10px 22px;
+}}
+QPushButton#stopButton:hover {{ background-color: #d32f2f; }}
+QPlainTextEdit {{
+    background-color: #141414;
+    color: #c8c8c8;
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    font-family: "DejaVu Sans Mono", "Consolas", monospace;
+    font-size: 9pt;
+    selection-background-color: {ACCENT};
+}}
+QTabWidget::pane {{ border: 1px solid {BORDER}; }}
+QTabBar::tab {{ background-color: {PANEL}; padding: 8px 12px; border: 1px solid {BG}; }}
+QTabBar::tab:selected {{ background-color: {BG}; border-bottom: 2px solid {ACCENT}; color: #ff5252; }}
+QLineEdit, QSpinBox, QComboBox {{
+    background-color: {PANEL}; border: 1px solid {BORDER}; border-radius: 3px; padding: 3px;
+}}
+QGroupBox {{ border: 1px solid {BORDER}; border-radius: 6px; margin-top: 10px; padding-top: 8px; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; color: {MUTED}; }}
+QScrollBar:vertical {{ border: none; background: {BG}; width: 10px; }}
+QScrollBar::handle:vertical {{ background: #3d3d3d; min-height: 20px; border-radius: 4px; }}
+QScrollBar::handle:vertical:hover {{ background: {ACCENT}; }}
+QToolTip {{ background-color: {PANEL}; color: {TEXT}; border: 1px solid {BORDER}; }}
+"""
+
+
+# --------------------------------------------------------------------------
+# Talking to the background monitor process
+# --------------------------------------------------------------------------
+
+def _pid_is_monitor(pid):
+    """True if pid is a running js8call_monitor.py process."""
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            return b"js8call_monitor.py" in f.read()
+    except IOError:
+        return True  # no /proc (not Linux): trust the pid
+
+
+def monitor_pid():
+    """PID of the running monitor, or None if it is not running."""
+    try:
+        with open(PID_FILE) as f:
+            pid = int(f.read().strip())
+    except (IOError, ValueError):
+        return None
+    return pid if _pid_is_monitor(pid) else None
+
+
+def read_status():
+    try:
+        with open(STATUS_FILE) as f:
+            return json.load(f)
+    except (IOError, ValueError):
+        return {}
+
+
+def start_monitor_process():
+    """Launch the monitor fully detached from this window."""
+    log = open(CONSOLE_LOG, "w")
+    log.write("=== Started %s ===\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+    log.flush()
+    kwargs = dict(cwd=APP_DIR, stdin=subprocess.DEVNULL, stdout=log,
+                  stderr=subprocess.STDOUT, close_fds=True)
+    if os.name == "nt":
+        kwargs["creationflags"] = (subprocess.DETACHED_PROCESS |
+                                   subprocess.CREATE_NEW_PROCESS_GROUP)
+    else:
+        # New session: closing the GUI or its terminal won't touch the monitor
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen([sys.executable, "-u", MONITOR_SCRIPT], **kwargs)
+    log.close()
+    return proc
+
+
+def fmt_duration(seconds):
+    seconds = int(max(0, seconds))
+    d, rem = divmod(seconds, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    if d:
+        return "%dd %dh %dm" % (d, h, m)
+    if h:
+        return "%dh %dm" % (h, m)
+    if m:
+        return "%dm %ds" % (m, s)
+    return "%ds" % s
+
+
+def is_true(value):
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+# --------------------------------------------------------------------------
+# Widgets
+# --------------------------------------------------------------------------
+
+class Led(QLabel):
+    """Small round status light."""
+    def __init__(self, size=14):
         super().__init__()
-        self.monitor = monitor_instance
-        self.running = True
-        
-    def run(self):
-        """Main monitoring loop"""
-        import time
-        while self.running:
-            try:
-                while not js8call_monitor.msgQueue.empty():
-                    self.monitor.parse_json()
-                    self.monitor.reset_vals()
-                while not js8call_monitor.cmdQueue.empty():
-                    self.monitor.parse_cmd()
-                    self.monitor.reset_vals()
-                time.sleep(0.5)
-            except Exception as e:
-                self.error_signal.emit(str(e))
-                
-    def stop(self):
-        """Stop the monitoring thread"""
-        self.running = False
+        self._size = size
+        self.setFixedSize(size, size)
+        self.set_color(GREY)
+
+    def set_color(self, color):
+        self.setStyleSheet(
+            "background-color: %s; border-radius: %dpx; border: 1px solid rgba(0,0,0,0.5);"
+            % (color, self._size // 2))
+
+
+def make_card(title):
+    card = QFrame()
+    card.setObjectName("card")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(14, 10, 14, 12)
+    layout.setSpacing(6)
+    label = QLabel(title.upper())
+    label.setObjectName("cardTitle")
+    layout.addWidget(label)
+    return card, layout
+
+
+class ConnectionRow(QWidget):
+    """One line: light, name, protocol, address, state text."""
+    def __init__(self, name, protocol, address):
+        super().__init__()
+        self.setObjectName("row")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 3, 0, 3)
+        row.setSpacing(10)
+        self.led = Led()
+        name_lbl = QLabel(name)
+        name_lbl.setStyleSheet("font-weight: bold;")
+        name_lbl.setMinimumWidth(130)
+        proto = QLabel(protocol)
+        proto.setObjectName("muted")
+        proto.setMinimumWidth(45)
+        addr = QLabel(address)
+        addr.setObjectName("muted")
+        addr.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.state = QLabel("")
+        self.state.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.state.setMinimumWidth(150)
+        row.addWidget(self.led)
+        row.addWidget(name_lbl)
+        row.addWidget(proto)
+        row.addWidget(addr, 1)
+        row.addWidget(self.state)
+
+    def set_state(self, color, text):
+        self.led.set_color(color)
+        self.state.setText(text)
+        self.state.setStyleSheet("color: %s;" % (color if color != GREY else MUTED))
+
+
+# --------------------------------------------------------------------------
+# Main window
+# --------------------------------------------------------------------------
 
 class JS8CallMonitorGUI(QMainWindow):
-    """Main GUI window for JS8Call Monitor"""
-    
+
     def __init__(self):
         super().__init__()
-        self.monitor = None
-        self.monitor_thread = None
-        self.tcp_client = None
-        self.udp_server = None
-        self.status_indicators = []
-        
+        self.source_row = None
+        self.client_rows = []
+        self.console_pos = 0
+        self.console_inode = None
+        self.pending_start = None   # Popen while waiting for the monitor to come up
+        self.stopping_pid = None
+        self.stop_deadline = 0
+
         self.init_ui()
         self.load_config()
-        self.start_monitor()
-        
-        # Setup timer for status updates
-        self.timer = QTimer()
-        self.timer.timeout.connect(self.update_status)
-        self.timer.start(2000)  # Update every 2 seconds
-        
+        self.refresh()
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(1000)
+
+    # ---------------- layout ----------------
     def init_ui(self):
-        """Initialize the user interface"""
-        self.setWindowTitle("JS8Call Monitor v1.0")
-        self.setMinimumSize(600, 400)
-        
-        # Set application icon
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        icon_path = os.path.join(script_dir, "JS8Call-Monitor-icon.png")
-        if os.path.exists(icon_path):
-            self.setWindowIcon(QIcon(icon_path))
-        
-        # Central widget
-        central_widget = QWidget()
-        self.setCentralWidget(central_widget)
-        
-        # Main layout
-        main_layout = QVBoxLayout()
-        
-        # Title
-        title = QLabel("<h1>JS8Call Monitor</h1>")
-        title.setAlignment(Qt.AlignCenter)
-        main_layout.addWidget(title)
-        
-        # Source connections group
-        source_group = QGroupBox("Source Connection")
-        source_layout = QVBoxLayout()
-        self.source_container = QWidget()
-        self.source_layout = QVBoxLayout()
-        self.source_container.setLayout(self.source_layout)
-        source_layout.addWidget(self.source_container)
-        source_group.setLayout(source_layout)
-        main_layout.addWidget(source_group)
-        
-        # Client connections group
-        clients_group = QGroupBox("Client Connections")
-        clients_layout = QVBoxLayout()
-        self.clients_container = QWidget()
-        self.clients_layout = QVBoxLayout()
-        self.clients_container.setLayout(self.clients_layout)
-        clients_layout.addWidget(self.clients_container)
-        clients_group.setLayout(clients_layout)
-        main_layout.addWidget(clients_group)
-        
-        # Button layout
-        button_layout = QHBoxLayout()
-        
-        # Settings button
+        self.setWindowTitle("JS8Call Monitor")
+        self.setMinimumSize(680, 600)
+        self.resize(760, 680)
+        if os.path.exists(ICON_FILE):
+            self.setWindowIcon(QIcon(ICON_FILE))
+
+        central = QWidget()
+        self.setCentralWidget(central)
+        main = QVBoxLayout(central)
+        main.setContentsMargins(16, 14, 16, 14)
+        main.setSpacing(12)
+
+        # Header: icon, title, callsign
+        header = QHBoxLayout()
+        if os.path.exists(ICON_FILE):
+            icon = QLabel()
+            icon.setPixmap(QIcon(ICON_FILE).pixmap(42, 42))
+            header.addWidget(icon)
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        t = QLabel("JS8Call Monitor")
+        t.setObjectName("bigTitle")
+        self.subtitle = QLabel("")
+        self.subtitle.setObjectName("muted")
+        titles.addWidget(t)
+        titles.addWidget(self.subtitle)
+        header.addLayout(titles)
+        header.addStretch()
+        main.addLayout(header)
+
+        # Monitor control card
+        card, lay = make_card("Monitor")
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        self.main_led = Led(22)
+        row.addWidget(self.main_led)
+        state_col = QVBoxLayout()
+        state_col.setSpacing(2)
+        self.state_label = QLabel("Stopped")
+        self.state_label.setStyleSheet("font-size: 14pt; font-weight: bold;")
+        self.detail_label = QLabel("")
+        self.detail_label.setObjectName("muted")
+        state_col.addWidget(self.state_label)
+        state_col.addWidget(self.detail_label)
+        row.addLayout(state_col, 1)
+        self.toggle_btn = QPushButton("Start Monitor")
+        self.toggle_btn.setMinimumWidth(160)
+        self.toggle_btn.setCursor(Qt.PointingHandCursor)
+        self.toggle_btn.clicked.connect(self.toggle_monitor)
+        row.addWidget(self.toggle_btn)
+        lay.addLayout(row)
+
+        stats = QHBoxLayout()
+        self.stat_uptime = QLabel("")
+        self.stat_msgs = QLabel("")
+        self.stat_last = QLabel("")
+        for w in (self.stat_uptime, self.stat_msgs, self.stat_last):
+            w.setObjectName("muted")
+            stats.addWidget(w)
+        stats.addStretch()
+        lay.addLayout(stats)
+        main.addWidget(card)
+
+        # Source card
+        card, self.source_layout = make_card("Source  (JS8Call)")
+        main.addWidget(card)
+
+        # Clients card
+        card, self.clients_layout = make_card("Sending to")
+        main.addWidget(card)
+
+        # Activity card
+        card, lay = make_card("Activity")
+        self.console = QPlainTextEdit()
+        self.console.setReadOnly(True)
+        self.console.setMaximumBlockCount(500)
+        self.console.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        lay.addWidget(self.console)
+        main.addWidget(card, 1)
+
+        # Bottom buttons
+        buttons = QHBoxLayout()
         settings_btn = QPushButton("Settings")
-        settings_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #0066cc;
-                color: white;
-                padding: 8px 16px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #0077dd;
-            }
-        """)
+        settings_btn.setObjectName("primaryButton")
         settings_btn.clicked.connect(self.open_settings)
-        button_layout.addWidget(settings_btn)
-        
-        button_layout.addStretch()
-        
-        # Exit button
-        exit_btn = QPushButton("Exit")
-        exit_btn.clicked.connect(self.close)
-        exit_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #cc0000;
-                color: white;
-                padding: 8px 16px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #ff0000;
-            }
-        """)
-        button_layout.addWidget(exit_btn)
-        
-        main_layout.addLayout(button_layout)
-        central_widget.setLayout(main_layout)
-        
+        log_btn = QPushButton("Open Log File")
+        log_btn.clicked.connect(self.open_log)
+        buttons.addWidget(settings_btn)
+        buttons.addWidget(log_btn)
+        buttons.addStretch()
+        hint = QLabel("Closing this window leaves the monitor running")
+        hint.setObjectName("muted")
+        buttons.addWidget(hint)
+        close_btn = QPushButton("Close Window")
+        close_btn.clicked.connect(self.close)
+        buttons.addWidget(close_btn)
+        main.addLayout(buttons)
+
+    # ---------------- config ----------------
     def load_config(self):
-        """Load configuration and create status indicators"""
+        """(Re)build the source and client rows from the config file."""
+        for row in ([self.source_row] if self.source_row else []) + self.client_rows:
+            row.setParent(None)
+            row.deleteLater()
+        self.client_rows = []
+        # remove any "none enabled" label
+        while self.clients_layout.count() > 1:
+            item = self.clients_layout.takeAt(1)
+            if item.widget():
+                item.widget().deleteLater()
+
         config = configparser.ConfigParser()
-        config.read('config')
-        
-        # Check if TCP or UDP is enabled for source
-        tcp_enabled = False
-        try:
-            if 'TCP' in config:
-                tcp_enabled = bool(strtobool(config['TCP'].get('enabled', 'false')))
-        except:
-            tcp_enabled = False
-        
-        if tcp_enabled:
-            # TCP source
-            host = config['TCP'].get('host', '127.0.0.1')
-            port = config['TCP'].get('port', '2171')
-            indicator = StatusIndicator("JS8Call (TCP)", "TCP", host, port)
+        config.read(os.path.join(APP_DIR, "config"))
+        self.config = config
+
+        def get(section, key, default=""):
+            return config.get(section, key, fallback=default)
+
+        call = get("STATION", "operator")
+        grid = get("STATION", "my_gridsquare")
+        self.subtitle.setText("  ·  ".join(x for x in (call, grid) if x) or
+                              "JS8Call → N1MM / GridTracker bridge")
+
+        if is_true(get("TCP", "enabled", "false")):
+            self.source_row = ConnectionRow("JS8Call", "TCP",
+                                            "%s:%s" % (get("TCP", "host", "127.0.0.1"),
+                                                       get("TCP", "port", "2442")))
         else:
-            # UDP source
-            host = config['JS8Call'].get('host', '127.0.0.1')
-            port = config['JS8Call'].get('port', '2242')
-            indicator = StatusIndicator("JS8Call (UDP)", "UDP", host, port)
-        
-        self.source_layout.addWidget(indicator)
-        self.status_indicators.append(indicator)
-        
-        # N1MM client
-        if bool(strtobool(config['N1MM'].get('enabled', 'false'))):
-            host = config['N1MM'].get('host', '127.0.0.1')
-            port = config['N1MM'].get('port', '12060')
-            indicator = StatusIndicator("N1MM+", "UDP", host, port)
-            self.clients_layout.addWidget(indicator)
-            self.status_indicators.append(indicator)
-        
-        # GridTracker client
-        if bool(strtobool(config['GRIDTRACKER'].get('enabled', 'false'))):
-            host = config['GRIDTRACKER'].get('host', '127.0.0.1')
-            port = config['GRIDTRACKER'].get('port', '2237')
-            indicator = StatusIndicator("GridTracker", "UDP", host, port)
-            self.clients_layout.addWidget(indicator)
-            self.status_indicators.append(indicator)
-        
-        # OpenHamClock client
+            self.source_row = ConnectionRow("JS8Call", "UDP",
+                                            "%s:%s" % (get("JS8Call", "host", "127.0.0.1"),
+                                                       get("JS8Call", "port", "2242")))
+        self.source_layout.addWidget(self.source_row)
+
+        clients = []
+        if is_true(get("N1MM", "enabled", "false")):
+            clients.append(("N1MM+", "UDP", "%s:%s" % (get("N1MM", "host"), get("N1MM", "port"))))
+        if is_true(get("GRIDTRACKER", "enabled", "false")):
+            clients.append(("GridTracker", "UDP", "%s:%s" % (get("GRIDTRACKER", "host"),
+                                                              get("GRIDTRACKER", "port"))))
+        if is_true(get("OPENHAMCLOCK", "enabled", "false")):
+            clients.append(("OpenHamClock", "UDP", "%s:%s" % (get("OPENHAMCLOCK", "host"),
+                                                               get("OPENHAMCLOCK", "port"))))
+        if is_true(get("GEOSERVER", "enabled_msg", "false")) or \
+                is_true(get("GEOSERVER", "enabled_spot", "false")):
+            clients.append(("GeoServer", "HTTP", "%s:%s" % (get("GEOSERVER", "host"),
+                                                             get("GEOSERVER", "port"))))
+        if is_true(get("YAAC", "enabled", "false")):
+            clients.append(("YAAC", "FILE", get("YAAC", "logfile")))
+        if is_true(get("ADIF", "enabled", "false")):
+            clients.append(("ADIF log", "FILE", get("ADIF", "logfile")))
+        if is_true(get("SMTP", "enabled", "false")):
+            clients.append(("Email (SMTP)", "SMTP", "%s:%s" % (get("SMTP", "host"),
+                                                               get("SMTP", "port"))))
+
+        for name, proto, addr in clients:
+            row = ConnectionRow(name, proto, addr)
+            self.clients_layout.addWidget(row)
+            self.client_rows.append(row)
+        if not clients:
+            none = QLabel("No outputs enabled — turn some on in Settings.")
+            none.setObjectName("muted")
+            self.clients_layout.addWidget(none)
+
+    # ---------------- periodic refresh ----------------
+    def refresh(self):
+        pid = monitor_pid()
+        status = read_status() if pid else {}
+        now = time.time()
+
+        # Finish a pending Start
+        if self.pending_start is not None:
+            if pid:
+                self.pending_start = None
+            elif self.pending_start.poll() is not None:
+                self.pending_start = None
+                self.append_console_tail()
+                QMessageBox.warning(self, "Monitor did not start",
+                                    "The monitor exited right after starting.\n"
+                                    "See the Activity panel for the reason.")
+
+        # Finish a pending Stop (force-kill if it ignores the polite request)
+        if self.stopping_pid:
+            if not pid:
+                self.stopping_pid = None
+            elif now > self.stop_deadline:
+                try:
+                    os.kill(self.stopping_pid, signal.SIGKILL if hasattr(signal, "SIGKILL")
+                            else signal.SIGTERM)
+                except OSError:
+                    pass
+                self.stopping_pid = None
+
+        connected = bool(status.get("source_connected"))
+        stale = pid and status and now - status.get("updated", now) > 15
+
+        if self.stopping_pid:
+            self.set_main_state(AMBER, "Stopping…", "Waiting for the monitor to exit")
+            self.toggle_btn.setEnabled(False)
+        elif self.pending_start is not None:
+            self.set_main_state(AMBER, "Starting…", "")
+            self.toggle_btn.setEnabled(False)
+        elif pid:
+            if stale:
+                self.set_main_state(AMBER, "Running — not responding",
+                                    "PID %d · no status update for %s" %
+                                    (pid, fmt_duration(now - status.get("updated", now))))
+            elif connected:
+                self.set_main_state(GREEN, "Running", "PID %d · connected to JS8Call" % pid)
+            else:
+                self.set_main_state(AMBER, "Running — waiting for JS8Call",
+                                    "PID %d · is JS8Call open with its API enabled?" % pid)
+            self.toggle_btn.setEnabled(True)
+        else:
+            self.set_main_state(GREY, "Stopped", "Press Start to begin monitoring")
+            self.toggle_btn.setEnabled(True)
+
+        self.set_button(running=bool(pid))
+
+        # Stats line
+        if pid and status:
+            started = status.get("started")
+            self.stat_uptime.setText("Up %s" % fmt_duration(now - started) if started else "")
+            self.stat_msgs.setText("·  %d messages" % status.get("msg_count", 0))
+            last = status.get("last_msg_time")
+            self.stat_last.setText("·  last %s ago" % fmt_duration(now - last) if last
+                                   else "·  nothing received yet")
+        else:
+            for w in (self.stat_uptime, self.stat_msgs, self.stat_last):
+                w.setText("")
+
+        # Source row
+        if not pid:
+            self.source_row.set_state(GREY, "stopped")
+        elif connected:
+            self.source_row.set_state(GREEN, "connected")
+        else:
+            self.source_row.set_state(AMBER, "waiting…")
+
+        # Client rows: outputs are send-only, so "active" while the monitor runs
+        for row in self.client_rows:
+            if pid and connected:
+                row.set_state(GREEN, "active")
+            elif pid:
+                row.set_state(AMBER, "idle")
+            else:
+                row.set_state(GREY, "stopped")
+
+        self.append_console_tail()
+
+    def set_main_state(self, color, text, detail):
+        self.main_led.set_color(color)
+        self.state_label.setText(text)
+        self.state_label.setStyleSheet("font-size: 14pt; font-weight: bold; color: %s;"
+                                       % (color if color != GREY else TEXT))
+        self.detail_label.setText(detail)
+
+    def set_button(self, running):
+        name = "stopButton" if running else "startButton"
+        if self.toggle_btn.objectName() != name:
+            self.toggle_btn.setObjectName(name)
+            self.toggle_btn.setText("Stop Monitor" if running else "Start Monitor")
+            self.toggle_btn.style().unpolish(self.toggle_btn)
+            self.toggle_btn.style().polish(self.toggle_btn)
+
+    # ---------------- Activity panel ----------------
+    def append_console_tail(self):
         try:
-            ohc_enabled = bool(strtobool(config['OPENHAMCLOCK'].get('enabled', 'false')))
-        except:
-            ohc_enabled = False
-            
-        if ohc_enabled:
-            host = config['OPENHAMCLOCK'].get('host', '127.0.0.1')
-            port = config['OPENHAMCLOCK'].get('port', '2238')
-            indicator = StatusIndicator("OpenHamClock", "UDP", host, port)
-            self.clients_layout.addWidget(indicator)
-            self.status_indicators.append(indicator)
-        
-        # GeoServer client
-        gs_msg = bool(strtobool(config['GEOSERVER'].get('enabled_msg', 'false')))
-        gs_spot = bool(strtobool(config['GEOSERVER'].get('enabled_spot', 'false')))
-        if gs_msg or gs_spot:
-            host = config['GEOSERVER'].get('host', '127.0.0.1')
-            port = config['GEOSERVER'].get('port', '8080')
-            indicator = StatusIndicator("GeoServer", "UDP", host, port)
-            self.clients_layout.addWidget(indicator)
-            self.status_indicators.append(indicator)
-        
-        # YAAC client
-        if bool(strtobool(config['YAAC'].get('enabled', 'false'))):
-            logfile = config['YAAC'].get('logfile', 'yaac.log')
-            indicator = StatusIndicator("YAAC", "FILE", "Log", logfile)
-            self.clients_layout.addWidget(indicator)
-            self.status_indicators.append(indicator)
-        
-        # ADIF client
-        if bool(strtobool(config['ADIF'].get('enabled', 'false'))):
-            logfile = config['ADIF'].get('logfile', 'adif.log')
-            indicator = StatusIndicator("ADIF", "FILE", "Log", logfile)
-            self.clients_layout.addWidget(indicator)
-            self.status_indicators.append(indicator)
-            
+            st = os.stat(CONSOLE_LOG)
+        except OSError:
+            return
+        # New file (monitor restarted) → start over
+        if st.st_ino != self.console_inode or st.st_size < self.console_pos:
+            self.console_inode = st.st_ino
+            self.console.clear()
+            self.console_pos = max(0, st.st_size - 20000)
+        if st.st_size == self.console_pos:
+            return
+        try:
+            with open(CONSOLE_LOG, "r", errors="replace") as f:
+                f.seek(self.console_pos)
+                data = f.read()
+                self.console_pos = f.tell()
+        except OSError:
+            return
+        bar = self.console.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 4
+        cursor = self.console.textCursor()
+        cursor.movePosition(QTextCursor.End)
+        cursor.insertText(data)
+        if at_bottom:
+            bar.setValue(bar.maximum())
+
+    # ---------------- actions ----------------
+    def toggle_monitor(self):
+        if monitor_pid():
+            self.stop_monitor()
+        else:
+            self.start_monitor()
+
     def start_monitor(self):
-        """Start the JS8Call monitor"""
+        if monitor_pid():
+            return
         try:
-            # Initialize queues
-            if sys.version_info.major == 3:
-                import queue
-                js8call_monitor.msgQueue = queue.Queue()
-                js8call_monitor.cmdQueue = queue.Queue()
-            else:
-                import Queue
-                js8call_monitor.msgQueue = Queue.Queue()
-                js8call_monitor.cmdQueue = Queue.Queue()
-            
-            # Create monitor instance
-            self.monitor = js8call_monitor.JS8CallMonitor()
-            
-            # Start TCP or UDP
-            config = configparser.ConfigParser()
-            config.read('config')
-            tcp_enabled = False
-            try:
-                if 'TCP' in config:
-                    tcp_enabled = bool(strtobool(config['TCP'].get('enabled', 'false')))
-            except:
-                tcp_enabled = False
-            
-            if tcp_enabled:
-                self.tcp_client = js8call_monitor.tcp_client()
-            else:
-                self.udp_server = js8call_monitor.udp_server()
-            
-            # Start monitor thread
-            self.monitor_thread = MonitorThread(self.monitor)
-            self.monitor_thread.error_signal.connect(self.show_error)
-            self.monitor_thread.start()
-            
-            # Update status to show connections
-            QTimer.singleShot(1000, lambda: self.update_status(force=True))
-            
+            self.pending_start = start_monitor_process()
         except Exception as e:
-            self.show_error(f"Failed to start monitor: {e}")
-            
-    def update_status(self, force=False):
-        """Update connection status indicators"""
-        for indicator in self.status_indicators:
-            indicator.check_status()
-            # Force connected status after initial startup
-            if force:
-                indicator.update_led(True)
-    
+            QMessageBox.critical(self, "Could not start monitor", str(e))
+            return
+        self.console_inode = None  # reload Activity from the new log
+        self.refresh()
+
+    def stop_monitor(self):
+        pid = monitor_pid()
+        if not pid:
+            return
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError as e:
+            QMessageBox.critical(self, "Could not stop monitor", str(e))
+            return
+        self.stopping_pid = pid
+        self.stop_deadline = time.time() + 6
+        self.refresh()
+
     def open_settings(self):
-        """Open settings dialog"""
-        dialog = SettingsDialog(self)
-        if dialog.exec_() == QDialog.Accepted:
-            # Settings were saved, show message about restart
-            pass
-        
-    def show_error(self, error_msg):
-        """Display error message"""
-        print(f"Error: {error_msg}")
-        
+        old_cwd = os.getcwd()
+        os.chdir(APP_DIR)   # SettingsDialog reads/writes 'config' in the cwd
+        try:
+            dialog = SettingsDialog(self)
+            accepted = dialog.exec_() == QDialog.Accepted
+        finally:
+            os.chdir(old_cwd)
+        if not accepted:
+            return
+        self.load_config()
+        if monitor_pid():
+            reply = QMessageBox.question(
+                self, "Restart monitor?",
+                "Settings saved. The monitor only reads them when it starts.\n\n"
+                "Restart the monitor now?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            if reply == QMessageBox.Yes:
+                self.restart_monitor()
+        self.refresh()
+
+    def restart_monitor(self):
+        pid = monitor_pid()
+        if pid:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+            deadline = time.time() + 6
+            while _pid_is_monitor(pid) and time.time() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.1)
+            if _pid_is_monitor(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                time.sleep(0.3)
+        self.start_monitor()
+
+    def open_log(self):
+        logfile = self.config.get("DEBUG", "logfile", fallback="js8callmonitor.log")
+        path = logfile if os.path.isabs(logfile) else os.path.join(APP_DIR, logfile)
+        if not os.path.exists(path):
+            path = CONSOLE_LOG
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
     def closeEvent(self, event):
-        """Handle window close event"""
-        print("Shutting down JS8Call Monitor...")
-        
-        # Stop monitor thread
-        if self.monitor_thread:
-            self.monitor_thread.stop()
-            self.monitor_thread.wait(5000)
-        
-        # Close sockets and cleanup
-        try:
-            if self.monitor and hasattr(self.monitor, 'sock'):
-                self.monitor.sock.close()
-        except:
-            pass
-        
-        # Close log file
-        try:
-            if self.monitor and hasattr(self.monitor, 'log_handle'):
-                self.monitor.log_handle.close()
-        except:
-            pass
-        
-        print("Cleanup complete. Exiting...")
+        # Only the window closes; the monitor keeps running in the background.
+        self.timer.stop()
         event.accept()
-        
-        # Force exit
-        QTimer.singleShot(100, lambda: QApplication.quit())
+
 
 def main():
-    """Main application entry point"""
-    # Handle Ctrl+C gracefully
     signal.signal(signal.SIGINT, signal.SIG_DFL)
-    
+    os.chdir(APP_DIR)
     app = QApplication(sys.argv)
-    
-    # Application will use system theme automatically
-    # No need to set a specific style
-    
-    # Create and show GUI
+    app.setApplicationName("JS8Call Monitor")
+    app.setStyle(QStyleFactory.create("Fusion"))
+    app.setStyleSheet(STYLE)
     gui = JS8CallMonitorGUI()
     gui.show()
-    
     sys.exit(app.exec_())
+
 
 if __name__ == "__main__":
     main()

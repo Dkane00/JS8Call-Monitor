@@ -64,6 +64,18 @@ else:
     raise NotImplementedError
 
 
+# Live status shared between the reader threads and the main loop.
+# The main loop writes it to STATUS_FILE so the GUI can show it.
+PID_FILE = 'js8call_monitor.pid'
+STATUS_FILE = 'js8call_monitor.status.json'
+STATUS = {
+    'source': '',
+    'source_connected': False,
+    'msg_count': 0,
+    'last_msg_time': 0,
+}
+
+
 class tcp_client:
     """ Class TCP Client to connect to JS8Call TCP API and push JSON messages to msgQueue """
     config = None
@@ -116,6 +128,7 @@ class tcp_client:
                 else:
                     sf = sock.makefile('r', encoding='utf-8', newline='\n')
                 print("tcp_client: Connected to %s:%s" % (self.js8host, self.js8port))
+                STATUS['source_connected'] = True
 
                 # read loop
                 while True:
@@ -156,6 +169,7 @@ class tcp_client:
                 except Exception:
                     pass
 
+            STATUS['source_connected'] = False
             # wait before attempting to reconnect
             time.sleep(self.poll_interval)
 
@@ -3681,6 +3695,7 @@ class udp_server:
             recv_buffer = ""
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.bind((self.js8host,int(self.js8port)))
+            STATUS['source_connected'] = True
             while True:
                 recv_buffer, addr = sock.recvfrom(65500)
                 if sys.version_info.major < 3:
@@ -3691,10 +3706,79 @@ class udp_server:
                 addr = ""
                 recv_buffer = ""
         except socket.error as msg:
+            STATUS['source_connected'] = False
             sys.stderr.write("[ERROR] %s" % msg)
             sys.exit(2)
 
+def _pid_is_monitor(pid):
+    """ True if pid is a running js8call_monitor.py process """
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        with open('/proc/%d/cmdline' % pid, 'rb') as f:
+            return b'js8call_monitor.py' in f.read()
+    except IOError:
+        return True  # no /proc (not Linux): trust the pid
+
+
+def _write_status():
+    """ Write STATUS to STATUS_FILE (atomically) for the GUI """
+    data = dict(STATUS)
+    data['pid'] = os.getpid()
+    data['updated'] = time.time()
+    try:
+        tmp = STATUS_FILE + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(data, f)
+        os.replace(tmp, STATUS_FILE)
+    except Exception:
+        pass
+
+
+def _cleanup():
+    """ Remove the PID and status files on exit """
+    for name in (PID_FILE, STATUS_FILE):
+        try:
+            if name == PID_FILE:
+                with open(name) as f:
+                    if int(f.read().strip() or 0) != os.getpid():
+                        continue
+            os.remove(name)
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
+    import atexit
+    import signal
+
+    # Always work from this script's folder so 'config' and logs are found
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
+    # Refuse to start a second copy
+    try:
+        with open(PID_FILE) as f:
+            old_pid = int(f.read().strip())
+        if old_pid != os.getpid() and _pid_is_monitor(old_pid):
+            print("JS8Call Monitor is already running (PID %d)" % old_pid)
+            sys.exit(1)
+    except (IOError, ValueError):
+        pass
+    with open(PID_FILE, 'w') as f:
+        f.write(str(os.getpid()))
+    STATUS['started'] = time.time()
+    atexit.register(_cleanup)
+
+    # Stop cleanly when asked (GUI Stop button, kill, logout)
+    def _on_signal(signum, frame):
+        print("JS8Call Monitor: stop requested (signal %d)" % signum)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, _on_signal)
+    if hasattr(signal, 'SIGHUP'):
+        signal.signal(signal.SIGHUP, _on_signal)
+
     # Queues
     if sys.version_info.major == 3:
         msgQueue = queue.Queue()
@@ -3718,6 +3802,9 @@ if __name__ == "__main__":
     except Exception:
         tcp_enabled = False
 
+    STATUS['source'] = 'TCP' if tcp_enabled else 'UDP'
+    _write_status()
+
     if tcp_enabled:
         print("Starting TCP client...")
         # Start TCP client (it will push messages to msgQueue)
@@ -3729,12 +3816,15 @@ if __name__ == "__main__":
     # Main processing loop
     while True:
         while not msgQueue.empty():
+            STATUS['msg_count'] += 1
+            STATUS['last_msg_time'] = time.time()
             J.parse_json()
             J.reset_vals()
         while not cmdQueue.empty():
             J.parse_cmd()
             J.reset_vals()
-        time.sleep(5)
+        _write_status()
+        time.sleep(2)
 
     # Cleanup (not normally reached)
     try:
