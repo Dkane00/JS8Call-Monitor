@@ -29,6 +29,11 @@ enabled = false
 host = 127.0.0.1
 port = 2237
 
+[OPENHAMCLOCK]
+enabled = false
+host = 127.0.0.1
+port = 2238
+
 [GEOSERVER]
 enabled_msg = false
 enabled_spot = false

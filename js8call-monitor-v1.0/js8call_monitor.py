@@ -264,6 +264,25 @@ class JS8CallMonitor:
     GTS_sub_mode = ""
     GTS_fast_mode = False
     GTS_special_op_mode = 0
+    # OpenHamClock state variables.
+    OHC_wsjtx_id = MY_WSJTX_ID
+    OHC_dial_frequency = 0
+    OHC_mode = ""
+    OHC_dx_call = ""
+    OHC_report = ""
+    OHC_tx_mode = ""
+    OHC_tx_enabled = False
+    OHC_transmitting = False
+    OHC_decoding = False
+    OHC_rx_df = 0
+    OHC_tx_df = 0
+    OHC_de_call = ""
+    OHC_de_grid = ""
+    OHC_dx_grid = ""
+    OHC_tx_watchdog = False
+    OHC_sub_mode = ""
+    OHC_fast_mode = False
+    OHC_special_op_mode = 0
     # Runtime variables.
     adif_ARI_PROV = ""
     adif_ARRL_SECT = ""
@@ -389,6 +408,19 @@ class JS8CallMonitor:
         self.gtenabled = bool(strtobool(self.config['GRIDTRACKER']['enabled']))
         self.gthost = self.config['GRIDTRACKER']['host']
         self.gtport = self.config['GRIDTRACKER']['port']
+        # OpenHamClock configuration
+        try:
+            self.ohcenabled = bool(strtobool(self.config['OPENHAMCLOCK']['enabled']))
+        except:
+            self.ohcenabled = False
+        try:
+            self.ohchost = self.config['OPENHAMCLOCK']['host']
+        except:
+            self.ohchost = "127.0.0.1"
+        try:
+            self.ohcport = self.config['OPENHAMCLOCK']['port']
+        except:
+            self.ohcport = "2238"
         self.gsmsgenabled = bool(strtobool(self.config['GEOSERVER']['enabled_msg']))
         self.gsspotenabled = bool(strtobool(self.config['GEOSERVER']['enabled_spot']))
         self.gshost = self.config['GEOSERVER']['host']
@@ -910,6 +942,8 @@ class JS8CallMonitor:
             self.debug_log(self.log_hidebug,"parse_json: value: " + value + "<eor>")
             # Send GridTracker status message if required
             self.send_status_gridtracker()
+            # Send OpenHamClock status message if required
+            self.send_status_openhamclock()
             self.debug_log(self.log_entry,"parse_json: --Exit--\n")
             return
 
@@ -1101,6 +1135,9 @@ class JS8CallMonitor:
                     self.refresh_gts()
                     self.send_status_gridtracker()
                     self.send_decode_gridtracker()
+                    self.refresh_ohcs()
+                    self.send_status_openhamclock()
+                    self.send_decode_openhamclock()
                     self.log_new_qso()
                 self.debug_log(self.log_entry,"parse_json: EXIT Map CQ")
                 self.debug_log(self.log_entry,"parse_json: --Exit--\n")
@@ -1128,6 +1165,9 @@ class JS8CallMonitor:
                     self.refresh_gts()
                     self.send_status_gridtracker()
                     self.send_decode_gridtracker()
+                    self.refresh_ohcs()
+                    self.send_status_openhamclock()
+                    self.send_decode_openhamclock()
                     self.log_new_qso()
                 self.debug_log(self.log_entry,"parse_json: EXIT Map HEARTBEAT")
                 self.debug_log(self.log_entry,"parse_json: --Exit--\n")
@@ -1199,6 +1239,9 @@ class JS8CallMonitor:
                         self.refresh_gts()
                         self.send_status_gridtracker()
                         self.send_decode_gridtracker()
+                        self.refresh_ohcs()
+                        self.send_status_openhamclock()
+                        self.send_decode_openhamclock()
                         self.log_new_qso()
                     break
                 self.debug_log(self.log_entry,"parse_json: EXIT Map SNR")
@@ -1231,6 +1274,8 @@ class JS8CallMonitor:
                 if self.mapinfo:
                     self.refresh_gts()
                     self.send_status_gridtracker()
+                    self.refresh_ohcs()
+                    self.send_status_openhamclock()
                     self.log_new_qso()
 
                     # Post INFO message to GeoChron
@@ -1274,6 +1319,8 @@ class JS8CallMonitor:
                 if self.mapstatusmsg:
                     self.refresh_gts()
                     self.send_status_gridtracker()
+                    self.refresh_ohcs()
+                    self.send_status_openhamclock()
                     self.log_new_qso()
 
                     # Post STATUS message to GeoChron
@@ -1314,6 +1361,8 @@ class JS8CallMonitor:
             if self.mapqso:
                 self.refresh_gts()
                 self.send_status_gridtracker()
+                self.refresh_ohcs()
+                self.send_status_openhamclock()
                 self.log_new_qso()
             self.debug_log(self.log_entry,"parse_json: EXIT Map QSO")
             self.debug_log(self.log_entry,"parse_json: --Exit--\n")
@@ -2394,6 +2443,7 @@ class JS8CallMonitor:
         self.adif_GRIDSQUARE = self.adif_GRIDSQUARE[:self.gridlength]
         self.log_qso_n1mm()
         self.log_qso_gridtracker()
+        self.log_qso_openhamclock()
         self.log_qso_geoserver()
         self.log_qso_yaac()
         self.log_qso_adif()
@@ -2740,6 +2790,267 @@ class JS8CallMonitor:
             except socket.error as msg:
                 self.debug_log(self.log_error,"send_decode_gridtracker: %s Unable to establish connection to GRIDTRACKER" % msg)
         self.debug_log(self.log_entry,"send_decode_gridtracker: --Exit--")
+
+    def log_qso_openhamclock(self):
+        """ Log new QSO to OPENHAMCLOCK """
+        self.debug_log(self.log_entry,"log_qso_openhamclock: --Enter--")
+        # Check if OpenHamClock stream enabled
+        if self.ohcenabled:
+            self.send_buffer = ""
+            tags = ""
+
+            # build records
+            # add or remove adif fields to be passed to OpenHamClock here
+            try:
+                record = {}
+                record['band'] = str(self.adif_BAND)
+                record['call'] = str(self.adif_CALL)
+                record['comment'] = str(self.adif_COMMENT)
+                record['freq'] = str(self.adif_FREQ)
+                record['gridsquare'] = str(self.adif_GRIDSQUARE)
+                record['mode'] = str(self.adif_MODE)
+                record['my_gridsquare'] = str(self.adif_MY_GRIDSQUARE)
+                record['operator'] = str(self.adif_OPERATOR)
+                record['qso_date'] = str(self.adif_QSO_DATE)
+                record['qso_date_off'] = str(self.adif_QSO_DATE)
+                record['rst_rcvd'] = str(self.adif_RST_RCVD)
+                record['rst_sent'] = str(self.adif_RST_SENT)
+                record['station_callsign'] = str(self.adif_OPERATOR)
+                record['submode'] = str(self.adif_SUBMODE)
+                record['time_off'] = str(self.adif_TIME_OFF)
+                record['time_on'] = str(self.adif_TIME_ON)
+                self.debug_log(self.log_hidebug,record)
+                self.debug_log(self.log_hidebug,"\n")
+            except:
+                self.debug_log(self.log_error,"log_qso_openhamclock: Error in Phase 1")
+                self.debug_log(self.log_entry,"log_qso_openhamclock: --Exit--")
+                return
+
+            # build fields
+            try:
+                fields = []
+                for k,v in iteritems(record):
+                    fields.append("<%s:%d>%s" % (k, len(v), v))
+                fields.append('<eor>')
+                self.debug_log(self.log_hidebug,fields)
+                self.debug_log(self.log_hidebug,"\n")
+            except:
+                self.debug_log(self.log_error,"log_qso_openhamclock: Error in Phase 2")
+                self.debug_log(self.log_entry,"log_qso_openhamclock: --Exit--")
+                return
+
+            # attach header for OpenHamClock
+            try:
+                for i in range(len(fields)):
+                    tags = tags + fields[i]          
+                self.send_buffer = "<adif_ver:5>3.0.7<programid:6>WSJT-X<EOH>%s" % (tags)
+                self.debug_log(self.log_hidebug,self.send_buffer + "\n")
+            except:
+                self.debug_log(self.log_error,"log_qso_openhamclock: Error in Phase 3")
+                self.debug_log(self.log_entry,"log_qso_openhamclock: --Exit--")
+                return
+
+            # build log packet for OpenHamClock
+            try:
+                pkt = pywsjtx.LoggedADIFPacket.Builder(self.MY_WSJTX_ID,self.send_buffer)
+            except:
+                self.debug_log(self.log_error,"log_qso_openhamclock: Error in Phase 4")
+                self.debug_log(self.log_entry,"log_qso_openhamclock: --Exit--")
+                return
+    
+            # now send the packet to OpenHamClock
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.connect((self.ohchost,int(self.ohcport)))         
+                self.debug_log(self.log_debug,"log_qso_openhamclock: Sending OPENHAMCLOCK log...")
+                sock.send(pkt)
+                self.debug_log(self.log_info,"log_qso_openhamclock: Sent OPENHAMCLOCK log")
+            except KeyboardInterrupt:
+                sys.stderr.write("User cancelled.")
+                sock.close()
+                sys.exit(0)
+            except socket.error as msg:
+                self.debug_log(self.log_error,"log_qso_openhamclock: %s Unable to establish connection to OPENHAMCLOCK" % msg)
+        self.debug_log(self.log_entry,"log_qso_openhamclock: --Exit--")
+
+    def refresh_ohcs(self):
+        """ Refresh OpenHamClock State Variables """
+        self.debug_log(self.log_entry,"refresh_ohcs: --Enter--")
+        # First lets initialize the state variables
+        self.OHC_wsjtx_id = ""
+        self.OHC_dial_frequency = 0
+        self.OHC_mode = ""
+        self.OHC_dx_call = ""
+        self.OHC_report = ""
+        self.OHC_tx_mode = ""
+        self.OHC_tx_enabled = False
+        self.OHC_transmitting = False
+        self.OHC_decoding = False
+        self.OHC_rx_df = 0
+        self.OHC_tx_df = 0
+        self.OHC_de_call = ""
+        self.OHC_de_grid = ""
+        self.OHC_dx_grid = ""
+        self.OHC_tx_watchdog = False
+        self.OHC_sub_mode = ""
+        self.OHC_fast_mode = False
+        self.OHC_special_op_mode = 0
+
+        # Now lets update the state variables       
+        self.OHC_wsjtx_id = self.MY_WSJTX_ID
+        self.OHC_dial_frequency = (int(self.adif_FREQ))
+        self.OHC_mode = str(self.adif_MODE)
+        self.OHC_dx_call = str(self.adif_CALL)
+        self.OHC_report = ""
+        self.OHC_tx_mode = str(self.adif_MODE)
+        self.OHC_tx_enabled = False
+        self.OHC_transmitting = False
+        self.OHC_decoding = False
+        self.OHC_rx_df = int(self.adif_RST_RCVD)
+        self.OHC_tx_df = int(self.adif_RST_SENT)
+        self.OHC_de_call = "" 
+        self.OHC_de_grid = "" 
+        self.OHC_dx_grid = str(self.adif_GRIDSQUARE)
+        self.OHC_tx_watchdog = False
+        self.OHC_sub_mode = str(self.adif_SUBMODE)
+        self.OHC_fast_mode = False
+        self.OHC_special_op_mode = 0
+        self.debug_log(self.log_entry,"refresh_ohcs: --Exit--")
+
+    def send_status_openhamclock(self):
+        """ Send OpenHamClock Status Message """
+        self.debug_log(self.log_entry,"send_status_openhamclock: --Enter--")        
+        # If enabled, send status update to OpenHamClock
+        # This is needed to wake OpenHamClock up after restart.
+        if self.ohcenabled:
+            # build status packet for OPENHAMCLOCK
+            try:
+                pkt = pywsjtx.StatusPacket.Builder(self.OHC_wsjtx_id, self.OHC_dial_frequency,
+                        self.OHC_mode, self.OHC_dx_call, self.OHC_report, self.OHC_tx_mode,
+                        self.OHC_tx_enabled, self.OHC_transmitting, self.OHC_decoding,
+                        self.OHC_rx_df, self.OHC_tx_df, self.OHC_de_call, self.OHC_de_grid,
+                        self.OHC_dx_grid, self.OHC_tx_watchdog, self.OHC_sub_mode,
+                        self.OHC_fast_mode, self.OHC_special_op_mode)
+            except:
+                self.debug_log(self.log_error,"send_status_openhamclock: Error in Phase 1")
+                self.debug_log(self.log_entry,"send_status_openhamclock: --Exit--")
+                return
+
+            # now send the packet to OpenHamClock
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.connect((self.ohchost,int(self.ohcport)))          
+                self.debug_log(self.log_debug,"send_status_openhamclock: Sending OPENHAMCLOCK status update...")
+                sock.send(pkt)
+                self.debug_log(self.log_info,"send_status_openhamclock: Sent OPENHAMCLOCK status update.")
+            except KeyboardInterrupt:
+                sys.stderr.write("User cancelled.")
+                sock.close()
+                sys.exit(0)
+            except socket.error as msg:
+                self.debug_log(self.log_error,"send_status_openhamclock: %s Unable to establish connection to OPENHAMCLOCK" % msg)
+        self.debug_log(self.log_entry,"send_status_openhamclock: --Exit--")
+
+    def send_decode_openhamclock(self):
+        """ Send OpenHamClock Decode Message """
+        self.debug_log(self.log_entry,"send_decode_openhamclock: --Enter--")        
+        # If enabled, send decode messages to OpenHamClock
+        if self.ohcenabled:
+
+            # build fields
+            try:
+                # calculate time
+                utcnow = datetime.datetime.utcnow()
+                utcmidnight = datetime.datetime(utcnow.year, utcnow.month, utcnow.day, 0, 0)
+                millis_since_midnight = int((utcnow - datetime.datetime(utcnow.year, utcnow.month, utcnow.day, 0, 0)).total_seconds() * 1000)
+                time = millis_since_midnight
+           
+                self.debug_log(self.log_debug,"send_decode_openhamclock: UTC Now: " + str(utcnow))
+                self.debug_log(self.log_debug,"send_decode_openhamclock: UTC Midnight: " + str(utcmidnight))
+                self.debug_log(self.log_debug,"send_decode_openhamclock: Millis since midnight: " + str(millis_since_midnight))
+                self.debug_log(self.log_debug,"send_decode_openhamclock: Time: " + str(time))
+
+                # calculate message
+
+                # set default value
+                ohcmessage = str(self.adif_STATION) + " " + str(self.adif_CALL) + " " + str(self.adif_GRIDSQUARE[0:4])
+
+                # process CQ
+                self.debug_log(self.log_entry,"send_decode_openhamclock: ENTER Message CQ")
+                message = self.adif_COMMAND
+                search_token = "CQ"
+                start = message.lower().find(search_token.lower())
+                if start == -1:
+                    self.debug_log(self.log_debug,"send_decode_openhamclock: CQ NOT found")                
+                else:
+                    self.debug_log(self.log_debug,"send_decode_openhamclock: CQ FOUND")
+                    #ohcmessage = "CQ" + " " + str(self.adif_STATION) + " " + str(self.adif_GRIDSQUARE[0:4])
+                    ohcmessage = "CQ" + " " + str(self.adif_CALL) + " " + str(self.adif_GRIDSQUARE[0:4])
+                self.debug_log(self.log_entry,"send_decode_openhamclock: Exit Message CQ")
+
+                # process SNR
+                self.debug_log(self.log_entry,"send_decode_openhamclock: ENTER Message SNR")
+                message = self.adif_COMMAND
+                search_token = "SNR"
+                start = message.lower().find(search_token.lower())
+                if start == -1:
+                    self.debug_log(self.log_debug,"send_decode_openhamclock: SNR NOT found")                
+                else:
+                    self.debug_log(self.log_debug,"send_decode_openhamclock: SNR FOUND")
+                    #ohcmessage = str(self.adif_STATION) + " " + str(self.adif_CALL) + " " + str(self.adif_RST_RCVD)
+                    ohcmessage = str(self.adif_STATION) + " " + str(self.adif_CALL) + " " + str(self.adif_GRIDSQUARE[0:4])
+                self.debug_log(self.log_entry,"send_decode_openhamclock: Exit Message SNR")
+
+                # process HEARTBEAT
+                self.debug_log(self.log_entry,"send_decode_openhamclock: ENTER Message HEARTBEAT")
+                message = self.adif_COMMAND
+                search_token = "HEARTBEAT"
+                start = message.lower().find(search_token.lower())
+                if start == -1:
+                    self.debug_log(self.log_debug,"send_decode_openhamclock: HEARTBEAT NOT found")                
+                else:
+                    self.debug_log(self.log_debug,"send_decode_openhamclock: HEARTBEAT FOUND")
+                    ohcmessage = str(self.adif_STATION) + " " + str(self.adif_CALL) + " " + str(self.adif_GRIDSQUARE[0:4])
+                self.debug_log(self.log_entry,"send_decode_openhamclock: Exit Message HEARTBEAT")
+
+                self.debug_log(self.log_debug,"send_decode_openhamclock: Message set to " + str(ohcmessage))
+                # calculate other parameters
+                new = True
+                snr = int(self.adif_RST_SENT)
+                deltaTime = 0.0
+                deltaFreq = int(self.adif_OFFSET)
+                mode = str(self.adif_MODE)
+                low_confidence = False
+                off_air = False
+            except:
+                self.debug_log(self.log_error,"send_decode_openhamclock: Error in Phase 1")
+                self.debug_log(self.log_entry,"send_decode_openhamclock: --Exit--")
+                return
+
+            # build decode packet for OPENHAMCLOCK
+            try:
+                pkt = pywsjtx.DecodePacket.Builder(self.MY_WSJTX_ID, new, 
+                        time, snr, deltaTime, deltaFreq, mode,
+                        ohcmessage, low_confidence, off_air)
+            except:
+                self.debug_log(self.log_error,"send_decode_openhamclock: Error in Phase 2")
+                self.debug_log(self.log_entry,"send_decode_openhamclock: --Exit--")
+                return
+
+            # now send the packet to OpenHamClock
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.connect((self.ohchost,int(self.ohcport)))          
+                self.debug_log(self.log_debug,"send_decode_openhamclock: Sending OPENHAMCLOCK decode message...")
+                sock.send(pkt)
+                self.debug_log(self.log_info,"send_decode_openhamclock: Sent OPENHAMCLOCK decode message.")
+            except KeyboardInterrupt:
+                sys.stderr.write("User cancelled.")
+                sock.close()
+                sys.exit(0)
+            except socket.error as msg:
+                self.debug_log(self.log_error,"send_decode_openhamclock: %s Unable to establish connection to OPENHAMCLOCK" % msg)
+        self.debug_log(self.log_entry,"send_decode_openhamclock: --Exit--")
 
     def log_qso_geoserver(self):
         """ Log new QSO (spot) to GeoServer """
@@ -3394,7 +3705,7 @@ if __name__ == "__main__":
     else:
         raise NotImplementedError
 
-    print("JS8Call Monitor v0.21 written by KK7JND")
+    print("JS8Call Monitor v1.0 written by KK7JND , GUI by W6MZT")
 
     # Instantiate monitor (loads the config)
     J = JS8CallMonitor()

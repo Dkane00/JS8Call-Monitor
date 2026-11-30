@@ -221,6 +221,26 @@ class SettingsDialog(QDialog):
         
         gt_group.setLayout(gt_layout)
         layout.addWidget(gt_group)
+
+        # OpenHamClock Group
+        ohc_group = QGroupBox("OpenHamClock")
+        ohc_layout = QFormLayout()
+        
+        self.ohc_enabled = QCheckBox()
+        ohc_enabled_val = self.config.get('OPENHAMCLOCK', 'enabled', fallback='false')
+        self.ohc_enabled.setChecked(bool(strtobool(ohc_enabled_val)))
+        ohc_layout.addRow("Enabled:", self.ohc_enabled)
+        
+        self.ohc_host_edit = QLineEdit(self.config.get('OPENHAMCLOCK', 'host', fallback='127.0.0.1'))
+        ohc_layout.addRow("Host:", self.ohc_host_edit)
+        
+        self.ohc_port_edit = QSpinBox()
+        self.ohc_port_edit.setRange(1, 65535)
+        self.ohc_port_edit.setValue(int(self.config.get('OPENHAMCLOCK', 'port', fallback='2238')))
+        ohc_layout.addRow("Port:", self.ohc_port_edit)
+        
+        ohc_group.setLayout(ohc_layout)
+        layout.addWidget(ohc_group)
         
         # GeoServer Group
         gs_group = QGroupBox("GeoServer")
@@ -624,6 +644,13 @@ class SettingsDialog(QDialog):
             self.config.set('GRIDTRACKER', 'enabled', str(self.gt_enabled.isChecked()).lower())
             self.config.set('GRIDTRACKER', 'host', self.gt_host_edit.text())
             self.config.set('GRIDTRACKER', 'port', str(self.gt_port_edit.value()))
+            
+            # OpenHamClock
+            if not self.config.has_section('OPENHAMCLOCK'):
+                self.config.add_section('OPENHAMCLOCK')
+            self.config.set('OPENHAMCLOCK', 'enabled', str(self.ohc_enabled.isChecked()).lower())
+            self.config.set('OPENHAMCLOCK', 'host', self.ohc_host_edit.text())
+            self.config.set('OPENHAMCLOCK', 'port', str(self.ohc_port_edit.value()))
             
             # GeoServer
             self.config.set('GEOSERVER', 'enabled_msg', str(self.gs_msg_enabled.isChecked()).lower())
