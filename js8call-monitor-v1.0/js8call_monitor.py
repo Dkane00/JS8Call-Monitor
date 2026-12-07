@@ -120,8 +120,14 @@ class tcp_client:
             sock = None
             try:
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(10)
+                sock.settimeout(10)   # limit only how long connecting may take
                 sock.connect((self.js8host, int(self.js8port)))
+                # Once connected, wait for data as long as needed: JS8Call can be
+                # quiet for well over 10 s, and a read timeout here used to drop
+                # and re-open the connection over and over. Keepalive still
+                # notices a connection that has really died.
+                sock.settimeout(None)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
                 # wrap socket as file-like to read newline-terminated JSON messages
                 if sys.version_info.major < 3:
                     sf = sock.makefile('r')
@@ -372,6 +378,7 @@ class JS8CallMonitor:
         self.adif_CLASS = self.config['STATION']['class']        
         self.adif_MY_CNTY = self.config['STATION']['my_county']
         self.adif_MY_GRIDSQUARE = self.config['STATION']['my_gridsquare']
+        self.GTS_de_grid = str(self.adif_MY_GRIDSQUARE).upper()  # GridTracker station grid from the start
         self.adif_MY_NAME = self.config['STATION']['my_name']
         self.adif_OPERATOR = self.config['STATION']['operator']
         self.computer_name = socket.gethostname()
@@ -2662,7 +2669,7 @@ class JS8CallMonitor:
         self.GTS_rx_df = int(self.adif_RST_RCVD)
         self.GTS_tx_df = int(self.adif_RST_SENT)
         self.GTS_de_call = "" #str(self.adif_OPERATOR) #QTH display
-        self.GTS_de_grid = "" #str(self.adif_MY_GRIDSQUARE) #QTH display
+        self.GTS_de_grid = str(self.adif_MY_GRIDSQUARE).upper()  # send station grid to GridTracker (was blank -> II99)
         self.GTS_dx_grid = str(self.adif_GRIDSQUARE)
         self.GTS_tx_watchdog = False
         self.GTS_sub_mode = str(self.adif_SUBMODE)
