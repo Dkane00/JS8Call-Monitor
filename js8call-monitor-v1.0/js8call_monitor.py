@@ -1297,6 +1297,7 @@ class JS8CallMonitor:
                     self.send_status_gridtracker()
                     self.refresh_ohcs()
                     self.send_status_openhamclock()
+                    self.send_decode_openhamclock()
                     self.log_new_qso()
 
                     # Post INFO message to GeoChron
@@ -1342,6 +1343,7 @@ class JS8CallMonitor:
                     self.send_status_gridtracker()
                     self.refresh_ohcs()
                     self.send_status_openhamclock()
+                    self.send_decode_openhamclock()
                     self.log_new_qso()
 
                     # Post STATUS message to GeoChron
@@ -1384,6 +1386,7 @@ class JS8CallMonitor:
                 self.send_status_gridtracker()
                 self.refresh_ohcs()
                 self.send_status_openhamclock()
+                self.send_decode_openhamclock()
                 self.log_new_qso()
             self.debug_log(self.log_entry,"parse_json: EXIT Map QSO")
             self.debug_log(self.log_entry,"parse_json: --Exit--\n")
@@ -2994,7 +2997,20 @@ class JS8CallMonitor:
                 # calculate message
 
                 # set default value
-                ohcmessage = str(self.adif_STATION) + " " + str(self.adif_CALL) + " " + str(self.adif_GRIDSQUARE[0:4])
+                # OpenHamClock only reads plain callsigns in the "TO FROM GRID"
+                # layout: a group like "@HB" or "@AMRRON" makes it drop the
+                # station. Strip the "@", or use CQ when there is no TO.
+                # OpenHamClock reads 4- or 6-character grids, so send the
+                # full 6 when we have them (GridTracker2 only takes 4).
+                ohcgrid = str(self.adif_GRIDSQUARE).strip()
+                if len(ohcgrid) >= 6 and self.gridlength >= 6:
+                    ohcgrid = ohcgrid[0:6]
+                else:
+                    ohcgrid = ohcgrid[0:4]
+                ohcstation = str(self.adif_STATION).strip().lstrip("@")
+                if not ohcstation:
+                    ohcstation = "CQ"
+                ohcmessage = ohcstation + " " + str(self.adif_CALL) + " " + ohcgrid
 
                 # process CQ
                 self.debug_log(self.log_entry,"send_decode_openhamclock: ENTER Message CQ")
@@ -3006,7 +3022,7 @@ class JS8CallMonitor:
                 else:
                     self.debug_log(self.log_debug,"send_decode_openhamclock: CQ FOUND")
                     #ohcmessage = "CQ" + " " + str(self.adif_STATION) + " " + str(self.adif_GRIDSQUARE[0:4])
-                    ohcmessage = "CQ" + " " + str(self.adif_CALL) + " " + str(self.adif_GRIDSQUARE[0:4])
+                    ohcmessage = "CQ" + " " + str(self.adif_CALL) + " " + ohcgrid
                 self.debug_log(self.log_entry,"send_decode_openhamclock: Exit Message CQ")
 
                 # process SNR
@@ -3018,8 +3034,8 @@ class JS8CallMonitor:
                     self.debug_log(self.log_debug,"send_decode_openhamclock: SNR NOT found")                
                 else:
                     self.debug_log(self.log_debug,"send_decode_openhamclock: SNR FOUND")
-                    #ohcmessage = str(self.adif_STATION) + " " + str(self.adif_CALL) + " " + str(self.adif_RST_RCVD)
-                    ohcmessage = str(self.adif_STATION) + " " + str(self.adif_CALL) + " " + str(self.adif_GRIDSQUARE[0:4])
+                    #ohcmessage = ohcstation + " " + str(self.adif_CALL) + " " + str(self.adif_RST_RCVD)
+                    ohcmessage = ohcstation + " " + str(self.adif_CALL) + " " + ohcgrid
                 self.debug_log(self.log_entry,"send_decode_openhamclock: Exit Message SNR")
 
                 # process HEARTBEAT
@@ -3031,7 +3047,7 @@ class JS8CallMonitor:
                     self.debug_log(self.log_debug,"send_decode_openhamclock: HEARTBEAT NOT found")                
                 else:
                     self.debug_log(self.log_debug,"send_decode_openhamclock: HEARTBEAT FOUND")
-                    ohcmessage = str(self.adif_STATION) + " " + str(self.adif_CALL) + " " + str(self.adif_GRIDSQUARE[0:4])
+                    ohcmessage = ohcstation + " " + str(self.adif_CALL) + " " + ohcgrid
                 self.debug_log(self.log_entry,"send_decode_openhamclock: Exit Message HEARTBEAT")
 
                 self.debug_log(self.log_debug,"send_decode_openhamclock: Message set to " + str(ohcmessage))
